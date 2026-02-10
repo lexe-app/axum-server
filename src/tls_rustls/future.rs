@@ -1,6 +1,6 @@
 //! Future types.
 
-use crate::tls_rustls::RustlsConfig;
+use crate::tls_rustls::{RustlsConfig, VerifiedTlsClientCerts};
 use pin_project_lite::pin_project;
 use std::io::{Error, ErrorKind};
 use std::time::Duration;
@@ -14,6 +14,8 @@ use std::{
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{timeout, Timeout};
 use tokio_rustls::{server::TlsStream, Accept, TlsAcceptor};
+use tower_http::add_extension::AddExtension;
+use tower_layer::Layer;
 
 pin_project! {
     /// Future type for [`RustlsAcceptor`](crate::tls_rustls::RustlsAcceptor).
@@ -63,7 +65,7 @@ where
     F: Future<Output = io::Result<(I, S)>>,
     I: AsyncRead + AsyncWrite + Unpin,
 {
-    type Output = io::Result<(TlsStream<I>, S)>;
+    type Output = io::Result<(TlsStream<I>, AddExtension<S, VerifiedTlsClientCerts>)>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
@@ -99,6 +101,21 @@ where
                 AcceptFutureProj::Accept { future, service } => match future.poll(cx) {
                     Poll::Ready(Ok(Ok(stream))) => {
                         let service = service.take().expect("future polled after ready");
+
+                        // Extract peer certificates from the completed TLS handshake.
+                        // These have been verified by the configured ClientCertVerifier.
+                        let (_, server_conn) = stream.get_ref();
+                        let peer_certs = server_conn
+                            .peer_certificates()
+                            .map(|certs| certs.to_vec())
+                            .unwrap_or_default();
+                        let verified_certs = VerifiedTlsClientCerts(peer_certs);
+
+                        // Wrap the service to inject the verified certs into request extensions
+                        let service = tower_http::add_extension::AddExtensionLayer::new(
+                            verified_certs,
+                        )
+                        .layer(service);
 
                         return Poll::Ready(Ok((stream, service)));
                     }

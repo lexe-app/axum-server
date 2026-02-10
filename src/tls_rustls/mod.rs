@@ -43,6 +43,16 @@ use tokio::{
     task::spawn_blocking,
 };
 use tokio_rustls::server::TlsStream;
+use tower_http::add_extension::AddExtension;
+
+/// Client certificates that have passed TLS verification.
+///
+/// These certs were presented by the client during mTLS handshake and have
+/// been verified against the server's configured `ClientCertVerifier`.
+/// If no client certificate was presented (i.e., non-mTLS connection),
+/// this will contain an empty `Vec`.
+#[derive(Clone, Debug)]
+pub struct VerifiedTlsClientCerts(pub Vec<CertificateDer<'static>>);
 
 pub(crate) mod export {
     #[allow(clippy::wildcard_imports)]
@@ -136,7 +146,7 @@ where
     A::Stream: AsyncRead + AsyncWrite + Unpin,
 {
     type Stream = TlsStream<A::Stream>;
-    type Service = A::Service;
+    type Service = AddExtension<A::Service, VerifiedTlsClientCerts>;
     type Future = RustlsAcceptorFuture<A::Future, A::Stream, A::Service>;
 
     fn accept(&self, stream: I, service: S) -> Self::Future {
